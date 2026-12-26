@@ -15,7 +15,6 @@ internal sealed class McpModuleRegistrar : IModuleRegistrar {
     public void Register(IServiceCollection services, IConfiguration configuration) {
         services.AddSingleton(McpToolsets.FromConfiguration(configuration));
         services.AddSingleton(McpToolLimits.FromConfiguration(configuration));
-        services.AddSingleton<IUserConfirmation, ElicitationUserConfirmation>();
         services.AddSingleton<McpResourceSubscriptionRegistry>();
         services.AddSingleton<IMcpResourceNotifier>(sp => sp.GetRequiredService<McpResourceSubscriptionRegistry>());
         var backend = configuration["MERAKI_TOKEN_STORE_BACKEND"] ?? "file";

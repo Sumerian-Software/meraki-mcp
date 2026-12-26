@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using MerakiMcp.Modules.Common.Models;
 using MerakiMcp.Modules.Meraki.Caching;
@@ -43,10 +44,10 @@ internal sealed partial class MerakiMcpTools {
         [Description(SerialHint)] string serial,
         [Description(ConfirmParameter)] bool confirm = false,
         [Description(TokenParameter)] string? confirmation_token = null,
-        McpServer? server = null,
+        RequestContext<CallToolRequestParams>? context = null,
         ApiConfirmationTokens? tokens = null,
         CancellationToken cancellationToken = default) =>
-        RunActionAsync(clientFactory, httpContextAccessor, appConfig, policy, server, tokens, confirm, confirmation_token,
+        RunActionAsync(clientFactory, httpContextAccessor, appConfig, policy, context, tokens, confirm, confirmation_token,
             RebootPlan(serial), cancellationToken);
 
     internal static WritePlan RebootPlan(string serial) {
@@ -65,10 +66,10 @@ internal sealed partial class MerakiMcpTools {
         [Description("Seconds to blink (5-120, default 20)")] int duration = 20,
         [Description(ConfirmParameter)] bool confirm = false,
         [Description(TokenParameter)] string? confirmation_token = null,
-        McpServer? server = null,
+        RequestContext<CallToolRequestParams>? context = null,
         ApiConfirmationTokens? tokens = null,
         CancellationToken cancellationToken = default) =>
-        RunActionAsync(clientFactory, httpContextAccessor, appConfig, policy, server, tokens, confirm, confirmation_token,
+        RunActionAsync(clientFactory, httpContextAccessor, appConfig, policy, context, tokens, confirm, confirmation_token,
             BlinkPlan(serial, duration), cancellationToken);
 
     internal static WritePlan BlinkPlan(string serial, int duration) {
@@ -88,10 +89,10 @@ internal sealed partial class MerakiMcpTools {
         [Description("Comma-separated port ids, e.g. 3 or 3,4")] string ports,
         [Description(ConfirmParameter)] bool confirm = false,
         [Description(TokenParameter)] string? confirmation_token = null,
-        McpServer? server = null,
+        RequestContext<CallToolRequestParams>? context = null,
         ApiConfirmationTokens? tokens = null,
         CancellationToken cancellationToken = default) =>
-        RunActionAsync(clientFactory, httpContextAccessor, appConfig, policy, server, tokens, confirm, confirmation_token,
+        RunActionAsync(clientFactory, httpContextAccessor, appConfig, policy, context, tokens, confirm, confirmation_token,
             CyclePortsPlan(serial, ports), cancellationToken);
 
     internal static WritePlan CyclePortsPlan(string serial, string ports) {
@@ -121,10 +122,10 @@ internal sealed partial class MerakiMcpTools {
         [Description("Optional VLANs allowed on a trunk port, e.g. all or 1,10-20")] string? allowed_vlans = null,
         [Description(ConfirmParameter)] bool confirm = false,
         [Description(TokenParameter)] string? confirmation_token = null,
-        McpServer? server = null,
+        RequestContext<CallToolRequestParams>? context = null,
         ApiConfirmationTokens? tokens = null,
         CancellationToken cancellationToken = default) =>
-        RunActionAsync(clientFactory, httpContextAccessor, appConfig, policy, server, tokens, confirm, confirmation_token,
+        RunActionAsync(clientFactory, httpContextAccessor, appConfig, policy, context, tokens, confirm, confirmation_token,
             UpdatePortPlan(serial, port_id, name, enabled, poe_enabled, type, vlan, voice_vlan, allowed_vlans), cancellationToken);
 
     internal static WritePlan UpdatePortPlan(
@@ -193,10 +194,10 @@ internal sealed partial class MerakiMcpTools {
         [Description("Comma-separated port ids, e.g. 3 or 3,4")] string ports,
         [Description(ConfirmParameter)] bool confirm = false,
         [Description(TokenParameter)] string? confirmation_token = null,
-        McpServer? server = null,
+        RequestContext<CallToolRequestParams>? context = null,
         ApiConfirmationTokens? tokens = null,
         CancellationToken cancellationToken = default) =>
-        RunActionAsync(clientFactory, httpContextAccessor, appConfig, policy, server, tokens, confirm, confirmation_token,
+        RunActionAsync(clientFactory, httpContextAccessor, appConfig, policy, context, tokens, confirm, confirmation_token,
             CableTestPlan(serial, ports), cancellationToken);
 
     internal static WritePlan CableTestPlan(string serial, string ports) {
@@ -241,7 +242,7 @@ internal sealed partial class MerakiMcpTools {
         IHttpContextAccessor? httpContextAccessor,
         AppConfig appConfig,
         ApiPolicy policy,
-        McpServer? server,
+        RequestContext<CallToolRequestParams>? context,
         ApiConfirmationTokens? tokens,
         bool confirm,
         string? confirmationToken,
@@ -252,9 +253,15 @@ internal sealed partial class MerakiMcpTools {
             var target = await DescribeTargetAsync(client, plan, cancellationToken).ConfigureAwait(false);
 
             // Ask the user whenever the client can, so confirm=true from the model never approves an action on its own.
-            var outcome = await McpInteractions.TryConfirmAsync(server, $"Meraki: {target}?", cancellationToken).ConfigureAwait(false);
-            var tokenRun = outcome == ElicitationOutcome.Unsupported && !policy.Options.RequireHumanConfirmation && tokens is not null;
             var binding = ApiConfirmationBinding.For(plan.Method, plan.Path, JsonSerializer.SerializeToNode(plan.Body), client.SessionId);
+            var outcome = tokens is null
+                ? ElicitationOutcome.Unsupported
+                : await McpInteractions.TryConfirmAsync(context, $"Meraki: {target}?", () => tokens.Issue(binding).Token, cancellationToken).ConfigureAwait(false);
+            if (outcome == ElicitationOutcome.Confirmed && McpInteractions.ApprovalToken(context) is { } approval
+                && await tokens!.RedeemAsync(approval, binding, cancellationToken).ConfigureAwait(false) is not ApiConfirmationResult.Valid and var refused) {
+                throw new ToolInputException($"{TokenProblem(refused)} Nothing ran; call again to ask the user once more.");
+            }
+            var tokenRun = outcome == ElicitationOutcome.Unsupported && !policy.Options.RequireHumanConfirmation && tokens is not null;
             var redeemed = tokenRun && confirm && confirmationToken is { Length: > 0 }
                 ? await tokens!.RedeemAsync(confirmationToken, binding, cancellationToken).ConfigureAwait(false)
                 : (ApiConfirmationResult?)null;

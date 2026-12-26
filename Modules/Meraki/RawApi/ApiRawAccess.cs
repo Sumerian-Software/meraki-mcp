@@ -1,0 +1,522 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.WebUtilities;
+using MerakiMcp.Modules.Common.Security;
+using MerakiMcp.Modules.Meraki.Catalog;
+using MerakiMcp.Modules.Meraki.Services;
+
+namespace MerakiMcp.Modules.Meraki.RawApi;
+
+/// <summary>Catalog-backed search, describe, read and write over Meraki's REST API, under the write policy.</summary>
+internal sealed class ApiRawAccess {
+    internal const string SearchTool = "meraki_api_search";
+    internal const string DescribeTool = "meraki_api_describe";
+    internal const string GetTool = "meraki_api_get";
+    internal const string InvokeTool = "meraki_api_invoke";
+    private const int TargetMaxChars = 20_000;
+    private const int SummaryChars = 140;
+    private const int MaxRecordIdChars = 64;
+
+    private readonly ApiCatalogService _catalogs;
+    private readonly ApiCachePolicy _cachePolicy;
+    private readonly IApiWriteConfirmer _confirmer;
+    private readonly ILogger _logger;
+
+    internal ApiRawAccess(
+        ApiCatalogService catalogs, ApiCatalogOverlay overlay, ApiPolicy policy, IApiWriteConfirmer confirmer, ILogger<ApiRawAccess> logger) {
+        ArgumentNullException.ThrowIfNull(overlay);
+        _catalogs = catalogs;
+        _cachePolicy = new ApiCachePolicy(overlay);
+        Policy = policy;
+        _confirmer = confirmer;
+        _logger = logger;
+    }
+
+    public ApiPolicy Policy { get; }
+
+    internal string Search(string query, string? area, string? method, string? tier) {
+        if (string.IsNullOrWhiteSpace(query)) {
+            throw new ToolInputException("query is required");
+        }
+        var catalog = RequireCatalog();
+        var filter = new ApiSearchFilter {
+            Area = string.IsNullOrWhiteSpace(area) ? null : ResolveArea(catalog, area.Trim()),
+            Method = string.IsNullOrWhiteSpace(method) ? null : ParseMethod(method, "GET", "POST", "PUT", "DELETE"),
+            MaxTier = string.IsNullOrWhiteSpace(tier)
+                ? null
+                : ApiTiers.Parse(tier) ?? throw new ToolInputException($"tier must be one of: {ApiTiers.Names}")
+        };
+        var hits = catalog.Search(query, filter);
+        var result = new JsonObject {
+            ["query"] = query,
+            ["hits"] = new JsonArray([.. hits.Select(h => (JsonNode)Hit(h.Operation))])
+        };
+        result[hits.Count == 0 ? "hint" : "next_step"] = hits.Count == 0
+            ? "No matches. Try a resource name or alias; areas include " +
+              string.Join(", ", catalog.Areas().Take(15).Select(a => a.Name)) + "."
+            : $"Call {DescribeTool} with op set to a hit's op for its parameters and body fields.";
+        return ApiOutputLimiter.Render(result, "hits");
+    }
+
+    internal string Describe(string op, string? fields) {
+        if (string.IsNullOrWhiteSpace(op)) {
+            throw new ToolInputException("op is required, e.g. \"GET /devices/{serial}\"");
+        }
+        var catalog = RequireCatalog();
+        var operation = Resolve(catalog, op.Trim());
+        var description = catalog.Describe(operation.Id, fields)
+            ?? throw new ToolInputException($"No operation '{op.Trim()}'. Use {SearchTool} to find one.");
+        var decision = Decide(operation, operation.Tier);
+        var result = new JsonObject { ["op"] = operation.Id };
+        if (operation.Summary is { } summary) {
+            result["summary"] = summary;
+        }
+        result["area"] = operation.Area;
+        result["tier"] = ApiTiers.Name(operation.Tier);
+        result["policy"] = decision.Summary;
+        result["tool"] = operation.Method == "GET" ? GetTool : InvokeTool;
+        if (operation.Note is { } note) {
+            result["note"] = note;
+        }
+        if (operation.Paging == ApiPagingStyle.Cursor) {
+            result["paging"] = $"cursor: set perPage in query; {GetTool} returns next_query when there are more rows";
+        }
+        result["parameters"] = new JsonArray([.. description.Parameters.Select(p => (JsonNode)Parameter(p))]);
+        if (description.Parameters.Count < description.TotalParameterCount) {
+            result["parameters_note"] = $"Showing {description.Parameters.Count} of {description.TotalParameterCount} parameters; pass fields=<substring> to filter.";
+        }
+        if (operation.Body.Kind != ApiBodyKind.None) {
+            result["body"] = Body(operation, description, fields);
+        }
+        return ApiOutputLimiter.Render(result, "parameters");
+    }
+
+    internal async Task<string> GetAsync(
+        MerakiClient client, string endpoint, JsonElement? query, CancellationToken cancellationToken) {
+        ArgumentNullException.ThrowIfNull(client);
+        ApiEndpointGuard.ValidatePath(endpoint);
+        var catalog = RequireCatalog();
+        var path = endpoint.Split('?', 2)[0];
+        var match = BestMatch(catalog, path, "GET") ?? throw NoMatch(catalog, path, "GET");
+        var op = match.Operation;
+        var decision = Decide(op, op.Tier, path);
+        if (decision.Action != ApiPolicyAction.Allow) {
+            _logger.ApiReadRejected(op.Id, ApiTiers.Name(op.Tier), decision.Reason, TraceId());
+            throw new ToolInputException($"{op.Id} ({ApiTiers.Name(op.Tier)}) is not allowed: {decision.Reason}");
+        }
+
+        var parameters = Query(endpoint, query);
+        var page = _cachePolicy.Read(op, match) is { } caching
+            ? await client.GetPageCachedAsync(caching.Tier, path, parameters, caching.Tags, cancellationToken).ConfigureAwait(false)
+            : await client.GetPageAsync(path, parameters, cancellationToken).ConfigureAwait(false);
+
+        var node = JsonSerializer.SerializeToNode(page.Data);
+        var redacted = ApiRedactor.Redact(node);
+        var envelope = new JsonObject {
+            ["operation"] = op.Id,
+            ["tier"] = ApiTiers.Name(op.Tier)
+        };
+        if (redacted > 0) {
+            envelope["redacted_fields"] = redacted;
+        }
+        if (page.Next is { } next) {
+            envelope["next_query"] = JsonSerializer.SerializeToNode(next);
+            envelope["more"] = "Meraki has further rows: repeat this call with next_query merged into query.";
+        }
+        envelope["data"] = node;
+        return ApiOutputLimiter.Render(envelope, "data");
+    }
+
+    internal async Task<string> InvokeAsync(
+        MerakiClient client, string endpoint, string method, JsonElement? body, bool? confirm, string? confirmationToken,
+        CancellationToken cancellationToken) {
+        ArgumentNullException.ThrowIfNull(client);
+        var verb = ParseMethod(method, "POST", "PUT", "DELETE");
+        ApiEndpointGuard.ValidatePath(endpoint);
+        var path = endpoint.Split('?', 2)[0];
+        if (Policy.Options.ReadOnly) {
+            Reject(verb + " " + LogValue.Path(path), "-", "-", "read-only");
+            throw new ToolInputException($"The server is read-only ({ApiPolicyOptions.ReadOnlyEnv}=true): only GETs are allowed.");
+        }
+        var catalog = RequireCatalog();
+        var match = BestMatch(catalog, path, verb) ?? throw NoMatch(catalog, path, verb);
+        var op = match.Operation;
+
+        JsonNode? validated;
+        MerakiQuery parameters;
+        try {
+            validated = ApiBodyValidator.Validate(op, catalog.Data, BodyNode(body));
+            parameters = Query(endpoint, null);
+        } catch (ToolInputException) {
+            Reject(op.Id, ApiTiers.Name(op.Tier), RecordId(match, null), "invalid input");
+            throw;
+        }
+
+        var why = new JsonArray($"catalog tier {ApiTiers.Name(op.Tier)}");
+        var tier = op.Tier;
+        var tierName = ApiTiers.Name(tier);
+        var record = RecordId(match, validated);
+        var decision = Policy.Evaluate(op, tier, path);
+        why.Add("policy: " + decision.Summary + (decision.Action == ApiPolicyAction.Deny ? "" : " (" + decision.Reason + ")"));
+        if (decision.Action == ApiPolicyAction.Deny) {
+            Reject(op.Id, tierName, record, decision.Reason);
+            throw new ToolInputException($"{op.Id} ({tierName}) is not allowed: {decision.Reason}");
+        }
+
+        if (decision.Action == ApiPolicyAction.Confirm) {
+            var binding = ApiConfirmationBinding.For(verb, endpoint, validated, client.SessionId);
+            var outcome = await _confirmer.ConfirmAsync(new ApiPendingWrite(op, tier, binding, confirm, confirmationToken), cancellationToken)
+                .ConfigureAwait(false);
+            switch (outcome.State) {
+                case ApiConfirmationState.Pending:
+                    _logger.ApiWrite(op.Id, tierName, record, "confirmation_pending", TraceId());
+                    return await DryRunAsync(client, catalog, op, tierName, why, record, endpoint, validated, outcome, cancellationToken).ConfigureAwait(false);
+                case ApiConfirmationState.Rejected:
+                    Reject(op.Id, tierName, record, "confirmation rejected");
+                    throw new ToolInputException(outcome.Reason ?? "confirmation rejected");
+            }
+        } else if (confirm == false) {
+            _logger.ApiWrite(op.Id, tierName, record, "dry_run", TraceId());
+            return await DryRunAsync(client, catalog, op, tierName, why, record, endpoint, validated, null, cancellationToken).ConfigureAwait(false);
+        }
+
+        return await ExecuteAsync(client, match, tierName, record, verb, path, parameters, validated, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string> ExecuteAsync(
+        MerakiClient client, ApiPathMatch match, string tierName, string record, string verb, string path,
+        MerakiQuery parameters, JsonNode? body, CancellationToken cancellationToken) {
+        var op = match.Operation;
+        JsonNode? result;
+        try {
+            var response = await client.WriteAsync(new HttpMethod(verb), path, body, parameters, cancellationToken).ConfigureAwait(false);
+            result = response.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                ? (verb == "DELETE" ? "deleted" : "ok")
+                : JsonSerializer.SerializeToNode(response);
+        } catch (MerakiApiException ex) {
+            _logger.ApiWrite(op.Id, tierName, record, ex.StatusCode is { } status ? "failed:" + (int)status : "failed", TraceId());
+            throw;
+        }
+        await client.InvalidateCacheAfterWriteAsync(CancellationToken.None).ConfigureAwait(false);
+        if (record == "new" && SavedId(result) is { } saved) {
+            record = saved;
+        }
+        _logger.ApiWrite(op.Id, tierName, record, "ok", TraceId());
+
+        var redacted = ApiRedactor.Redact(result);
+        var envelope = new JsonObject {
+            ["executed"] = true,
+            ["operation"] = op.Id,
+            ["tier"] = tierName,
+            ["record_id"] = record
+        };
+        if (redacted > 0) {
+            envelope["redacted_fields"] = redacted;
+        }
+        envelope["result"] = result;
+        return ApiOutputLimiter.Render(envelope, "result");
+    }
+
+    private async Task<string> DryRunAsync(
+        MerakiClient client, ApiCatalog catalog, ApiOperation op, string tierName, JsonArray why, string record, string endpoint,
+        JsonNode? body, ApiConfirmationOutcome? pending, CancellationToken cancellationToken) {
+        var envelope = new JsonObject {
+            ["dry_run"] = true,
+            ["request"] = op.Method + " " + endpoint,
+            ["operation"] = op.Id,
+            ["tier"] = tierName,
+            ["why"] = why,
+            ["record_id"] = record
+        };
+        if (op.Note is { } note) {
+            envelope["note"] = note;
+        }
+        if (await TargetAsync(client, catalog, op.Method, endpoint.Split('?', 2)[0], cancellationToken).ConfigureAwait(false) is { } target) {
+            envelope["target"] = target;
+        }
+        var shownBody = body?.DeepClone();
+        if (ApiRedactor.RedactForApproval(shownBody) is { Count: > 0 } hidden) {
+            envelope["hidden_fields"] = new JsonArray([.. hidden.Distinct(StringComparer.Ordinal).Select(name => (JsonNode)name)]);
+        }
+        envelope["body"] = shownBody;
+        if (pending is { Token: { } token }) {
+            envelope["confirmation_token"] = token;
+            envelope["expires_at"] = pending.ExpiresAt?.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+            envelope["next_step"] = "Nothing was changed. Show this to the user; if they approve, repeat the same " + InvokeTool +
+                " call (same endpoint, method and body) with confirm=true and this confirmation_token. The token works once, for this request and session only.";
+        } else {
+            envelope["next_step"] = $"Nothing was changed. Call {InvokeTool} again without confirm=false to execute.";
+        }
+        return ApiOutputLimiter.Render(envelope, "body");
+    }
+
+    private async Task<JsonObject?> TargetAsync(MerakiClient client, ApiCatalog catalog, string method, string path, CancellationToken cancellationToken) {
+        var segments = path.TrimEnd('/').Split('/');
+        var target = Enumerable.Range(0, Math.Max(0, segments.Length - 2))
+            .Select(drop => (Drop: drop, Path: string.Join('/', segments[..(segments.Length - drop)])))
+            .Select(c => (c.Path, Match: catalog.Match(c.Path, "GET").FirstOrDefault(m =>
+                m.Operation.Path.EndsWith('}') || (c.Drop == 0 && method == "PUT"))))
+            .FirstOrDefault(c => c.Match is not null);
+        if (target.Match is null) {
+            return null;
+        }
+        var decision = Decide(target.Match.Operation, target.Match.Operation.Tier);
+        if (decision.Action != ApiPolicyAction.Allow) {
+            return new JsonObject { ["endpoint"] = target.Path, ["skipped"] = "reading it is " + decision.Summary };
+        }
+        try {
+            var record = JsonSerializer.SerializeToNode(
+                await client.GetAsync(target.Path, null, cancellationToken).ConfigureAwait(false));
+            ApiRedactor.Redact(record);
+            var rendered = ApiOutputLimiter.Render(new JsonObject { ["endpoint"] = target.Path, ["record"] = record }, "record", TargetMaxChars);
+            return JsonNode.Parse(rendered)!.AsObject();
+        } catch (MerakiApiException ex) {
+            return new JsonObject { ["endpoint"] = target.Path, ["error"] = ex.Message };
+        }
+    }
+
+    private ApiCatalog RequireCatalog() {
+        if (_catalogs.Catalog is { } catalog) {
+            return catalog;
+        }
+        var status = _catalogs.Status;
+        throw new ToolInputException(status.State switch {
+            "disabled" => "The API catalog is turned off on this server (MERAKI_API_CATALOG=off), so the raw API tools can't be used. Use the typed tools instead.",
+            "loading" => "The API catalog is still loading from Meraki's OpenAPI spec. Try again in a few seconds.",
+            _ => "The API catalog isn't available: it couldn't be loaded from Meraki's OpenAPI spec" +
+                 (status.LastError is { } error ? " (" + error + ")" : "") + ". Meanwhile use the typed tools."
+        });
+    }
+
+    /// <summary>The policy decision as it applies to the tool that would run the operation; reads have no confirmation step.</summary>
+    private ApiPolicyDecision Decide(ApiOperation op, ApiRiskTier tier, string? concretePath = null) {
+        var decision = Policy.Evaluate(op, tier, concretePath);
+        if (op.Method != "GET" || decision.Action != ApiPolicyAction.Confirm) {
+            return decision;
+        }
+        return tier == ApiRiskTier.Blocked
+            ? new ApiPolicyDecision(ApiPolicyAction.Allow, decision.Reason)
+            : new ApiPolicyDecision(ApiPolicyAction.Deny, decision.Reason + ", and reads have no confirmation step");
+    }
+
+    private JsonObject Hit(ApiOperation op) {
+        var summary = op.Summary ?? "";
+        if (summary.Length > SummaryChars) {
+            summary = summary[..SummaryChars].TrimEnd() + "…";
+        }
+        var hit = new JsonObject {
+            ["op"] = op.Id,
+            ["tier"] = ApiTiers.Name(op.Tier),
+            ["summary"] = summary,
+            ["policy"] = Decide(op, op.Tier).Summary,
+            ["tool"] = op.Method == "GET" ? GetTool : InvokeTool
+        };
+        if (op.Note is { } note) {
+            hit["note"] = note;
+        }
+        return hit;
+    }
+
+    private static JsonObject Parameter(ApiParameter p) {
+        var node = new JsonObject { ["name"] = p.Name, ["in"] = p.In, ["type"] = p.Type };
+        if (p.Required) {
+            node["required"] = true;
+        }
+        if (!string.IsNullOrWhiteSpace(p.Description)) {
+            node["description"] = p.Description;
+        }
+        return node;
+    }
+
+    private static JsonObject Body(ApiOperation op, ApiOperationDescription description, string? filter) {
+        var body = new JsonObject {
+            ["kind"] = op.Body.Kind switch {
+                ApiBodyKind.ArrayOfObject => "array of objects (a single object is wrapped for you)",
+                ApiBodyKind.Object => "object",
+                _ => "not described by the spec"
+            }
+        };
+        if (op.Body.Schema is { } schema && !schema.StartsWith("inline:", StringComparison.Ordinal)) {
+            body["schema"] = schema;
+        }
+        var fields = new JsonObject();
+        foreach (var field in description.Fields) {
+            fields[field.Name] = field.Type;
+        }
+        body["fields"] = fields;
+        if (description.RequiredFields.Count > 0) {
+            body["required"] = new JsonArray([.. description.RequiredFields.Select(r => (JsonNode)r)]);
+        }
+        var hasFilter = !string.IsNullOrWhiteSpace(filter);
+        var available = hasFilter ? description.MatchingFieldCount : description.TotalFieldCount;
+        if (hasFilter) {
+            body["fields_note"] = $"{description.MatchingFieldCount} of {description.TotalFieldCount} fields contain '{filter!.Trim()}'" +
+                (description.Fields.Count < available ? $"; showing {description.Fields.Count}." : ".");
+        } else if (description.Fields.Count < available) {
+            body["fields_note"] = $"Showing {description.Fields.Count} of {description.TotalFieldCount} fields, common fields first. Pass fields=<substring> to find others.";
+        }
+        if (description.SchemaTruncated) {
+            body["schema_truncated"] = true;
+        }
+        return body;
+    }
+
+    private static ApiOperation Resolve(ApiCatalog catalog, string op) {
+        var space = op.IndexOf(' ', StringComparison.Ordinal);
+        var method = space < 0 ? null : op[..space].Trim().ToUpperInvariant();
+        var path = space < 0 ? op : op[(space + 1)..].Trim();
+        if (method is not null && catalog.Get(method + " " + path) is { } exact) {
+            return exact;
+        }
+        var matches = catalog.Match(path, method).Select(m => m.Operation).ToList();
+        if (method is not null && matches.Count > 0) {
+            return matches[0];
+        }
+        if (matches.Count == 1) {
+            return matches[0];
+        }
+        if (matches.Count > 1) {
+            throw new ToolInputException($"'{op}' matches several operations: {string.Join(", ", matches.Select(m => m.Id))}. Pass one as \"METHOD /path\".");
+        }
+        var similar = catalog.Search(op, limit: 3).Select(h => h.Operation.Id).ToList();
+        throw new ToolInputException($"No operation '{op}'." +
+            (similar.Count > 0 ? $" Similar: {string.Join(", ", similar)}." : "") + $" Use {SearchTool} to find one.");
+    }
+
+    private static string ResolveArea(ApiCatalog catalog, string area) =>
+        catalog.Areas().FirstOrDefault(a =>
+            string.Equals(a.Name, area, StringComparison.OrdinalIgnoreCase) ||
+            a.Aliases.Contains(area, StringComparer.OrdinalIgnoreCase))?.Name ?? area;
+
+    private static string ParseMethod(string? method, params string[] allowed) {
+        var verb = method?.Trim().ToUpperInvariant() ?? "";
+        return allowed.Contains(verb, StringComparer.Ordinal)
+            ? verb
+            : throw new ToolInputException($"method must be {string.Join(", ", allowed)}");
+    }
+
+    private static ApiPathMatch? BestMatch(ApiCatalog catalog, string path, string method) {
+        var matches = catalog.Match(path, method);
+        return matches.Count > 0 ? matches[0] : null;
+    }
+
+    private static ToolInputException NoMatch(ApiCatalog catalog, string path, string method) {
+        var others = catalog.Match(path).Select(m => m.Operation.Id).Distinct(StringComparer.Ordinal).Take(5).ToList();
+        return others.Count > 0
+            ? new ToolInputException($"No {method} operation matches {path}. That path supports: {string.Join(", ", others)}.")
+            : new ToolInputException($"No {method} operation matches {path} in the API catalog. Use {SearchTool} to find the right endpoint.");
+    }
+
+    private static MerakiQuery Query(string endpoint, JsonElement? query) {
+        var result = new MerakiQuery();
+        var parts = endpoint.Split('?', 2);
+        if (parts.Length > 1) {
+            AddQueryString(result, parts[1]);
+        }
+        if (query is { } q) {
+            switch (q.ValueKind) {
+                case JsonValueKind.Object:
+                    foreach (var property in q.EnumerateObject()) {
+                        if (property.Value.ValueKind == JsonValueKind.Array) {
+                            result.AddArray(property.Name, [.. property.Value.EnumerateArray().Select(v => Scalar(v, property.Name))]);
+                        } else if (property.Name.EndsWith("[]", StringComparison.Ordinal)) {
+                            result.AddArray(property.Name, [Scalar(property.Value, property.Name)]);
+                        } else {
+                            result.Add(property.Name, Scalar(property.Value, property.Name));
+                        }
+                    }
+                    break;
+                case JsonValueKind.String when q.GetString()!.TrimStart().StartsWith('{'):
+                    return Query(endpoint, ParseJson(q.GetString()!, "query"));
+                case JsonValueKind.String:
+                    AddQueryString(result, q.GetString()!.TrimStart('?'));
+                    break;
+                case JsonValueKind.Null or JsonValueKind.Undefined:
+                    break;
+                default:
+                    throw new ToolInputException("query must be a JSON object or a query string such as a=1&b=2");
+            }
+        }
+        return result;
+    }
+
+    private static void AddQueryString(MerakiQuery result, string query) {
+        foreach (var (key, values) in QueryHelpers.ParseQuery(query)) {
+            if (values.Count > 1 || key.EndsWith("[]", StringComparison.Ordinal)) {
+                result.AddArray(key, values.OfType<string>());
+            } else {
+                result.Add(key, values.ToString());
+            }
+        }
+    }
+
+    private static string Scalar(JsonElement value, string name) => value.ValueKind switch {
+        JsonValueKind.String => value.GetString()!,
+        JsonValueKind.Number => value.GetRawText(),
+        JsonValueKind.True => "true",
+        JsonValueKind.False => "false",
+        _ => throw new ToolInputException($"query value '{name}' must be a string, number, boolean or a list of those")
+    };
+
+    private static JsonNode? BodyNode(JsonElement? body) {
+        if (body is not { } element || element.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) {
+            return null;
+        }
+        if (element.ValueKind == JsonValueKind.String) {
+            var text = element.GetString()!;
+            return string.IsNullOrWhiteSpace(text) ? null : JsonSerializer.SerializeToNode(ParseJson(text, "body"));
+        }
+        return JsonSerializer.SerializeToNode(element);
+    }
+
+    private static JsonElement ParseJson(string text, string name) {
+        try {
+            return JsonElement.Parse(text);
+        } catch (JsonException) {
+            throw new ToolInputException($"{name} must be valid JSON");
+        }
+    }
+
+    internal static IEnumerable<JsonObject> Items(JsonNode? body) => body switch {
+        JsonObject single => [single],
+        JsonArray array => array.OfType<JsonObject>(),
+        _ => []
+    };
+
+    internal static string? IdText(JsonNode? value) {
+        if (value is not JsonValue v || v.GetValueKind() is not (JsonValueKind.Number or JsonValueKind.String)) {
+            return null;
+        }
+        var text = v.ToJsonString().Trim('"');
+        var notPositive = long.TryParse(text, out var n) && n <= 0;
+        return text.Length == 0 || notPositive ? null : text;
+    }
+
+    private static string RecordId(ApiPathMatch match, JsonNode? body) {
+        if (match.PathValues.Count > 0) {
+            return Clean(string.Join('&', match.PathValues.Values));
+        }
+        var ids = Items(body).Select(i => IdText(i["id"])).ToList();
+        return ids.Count == 0 || ids.TrueForAll(i => i is null) ? "new" : Clean(string.Join(',', ids.Select(i => i ?? "new")));
+    }
+
+    private static string? SavedId(JsonNode? result) =>
+        result switch {
+            JsonObject obj => IdText(obj["id"]) is { } id ? Clean(id) : null,
+            JsonArray array => array.OfType<JsonObject>().Select(o => IdText(o["id"])).OfType<string>().ToList() is { Count: > 0 } ids
+                ? Clean(string.Join(',', ids))
+                : null,
+            _ => null
+        };
+
+    private static string Clean(string value) {
+        var cleaned = new string([.. value.Where(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or ',' or '&')]);
+        return cleaned.Length > MaxRecordIdChars ? cleaned[..MaxRecordIdChars] + "…" : cleaned;
+    }
+
+    private void Reject(string operation, string tier, string record, string reason) =>
+        _logger.ApiWriteRejected(operation, tier, record, reason, TraceId());
+
+    private static string TraceId() => Activity.Current?.TraceId.ToString() ?? "none";
+}

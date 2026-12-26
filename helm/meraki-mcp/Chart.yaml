@@ -1,0 +1,16 @@
+apiVersion: v2
+name: meraki-mcp
+description: A Helm chart for the Meraki MCP server, with users signing in to Meraki as themselves
+type: application
+version: 0.1.0-alpha.1
+appVersion: "0.1.0-alpha.1"
+keywords:
+  - meraki
+  - mcp
+  - oauth
+  - dotnet
+maintainers:
+  - name: Meraki MCP Team
+home: https://github.com/Sumerian-Software/meraki-mcp
+sources:
+  - https://github.com/Sumerian-Software/meraki-mcp

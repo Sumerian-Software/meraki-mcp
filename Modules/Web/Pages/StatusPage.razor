@@ -1,0 +1,24 @@
+<ServerPage Title="Sign-in status" AssetsUrl="@AssetsUrl">
+    @if (Authenticated) {
+        <p class="ok">Signed in. Return to your MCP client and retry your request.</p>
+    } else {
+        <p class="warn">Not signed in yet.</p>
+        <div class="actions"><a class="btn" href="@LoginUrl">Sign in to Meraki</a></div>
+    }
+    <p class="muted">Meraki dashboard: <code>@MerakiUrl</code></p>
+    <p class="muted">Sign-in link: <code>@LoginUrl</code></p>
+</ServerPage>
+
+@code {
+    [Parameter, EditorRequired]
+    public string MerakiUrl { get; set; } = "";
+
+    [Parameter]
+    public bool Authenticated { get; set; }
+
+    [Parameter, EditorRequired]
+    public string LoginUrl { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string AssetsUrl { get; set; } = "";
+}

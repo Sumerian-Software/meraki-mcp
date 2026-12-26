@@ -1,0 +1,259 @@
+{{- $secretFiles := include "meraki-mcp.secretFiles" . | fromYamlArray }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "meraki-mcp.fullname" . }}
+  labels:
+    {{- include "meraki-mcp.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  {{- if eq .Values.meraki.tokenStore.backend "file" }}
+  # A file token store sits on a ReadWriteOnce volume: two pods can't share it mid-rollout.
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "meraki-mcp.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      labels:
+        {{- include "meraki-mcp.selectorLabels" . | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "meraki-mcp.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken | default false }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+      - name: {{ .Chart.Name }}
+        securityContext:
+          {{- toYaml .Values.securityContext | nindent 12 }}
+        image: {{ include "meraki-mcp.image" . | quote }}
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        ports:
+        - name: http
+          containerPort: {{ .Values.ports.http }}
+          protocol: TCP
+        env:
+        - name: MERAKI_URL
+          value: {{ required "meraki.url is required" .Values.meraki.url | quote }}
+        {{- with .Values.meraki.timezone }}
+        - name: MERAKI_TIMEZONE
+          value: {{ . | quote }}
+        {{- end }}
+        - name: AUTH_BASE_URL
+          value: {{ .Values.meraki.authBaseUrl | quote }}
+        {{- with .Values.meraki.publicBaseUrl }}
+        - name: MERAKI_PUBLIC_URL
+          value: {{ . | quote }}
+        {{- end }}
+        - name: HTTP_PORT
+          value: {{ .Values.ports.http | quote }}
+        - name: MERAKI_TOKEN_STORE_BACKEND
+          value: {{ .Values.meraki.tokenStore.backend | quote }}
+        - name: MERAKI_TOKEN_STORE
+          value: {{ .Values.meraki.tokenStore.path | quote }}
+        - name: MERAKI_CACHE
+          value: {{ .Values.meraki.cache.mode | quote }}
+        - name: MERAKI_CACHE_TIERS
+          value: {{ .Values.meraki.cache.tiers | quote }}
+        - name: MERAKI_CACHE_REFERENCE_TTL_SECONDS
+          value: {{ .Values.meraki.cache.ttlSeconds.reference | int | quote }}
+        - name: MERAKI_CACHE_ENTITY_TTL_SECONDS
+          value: {{ .Values.meraki.cache.ttlSeconds.entity | int | quote }}
+        - name: MERAKI_CACHE_LIST_TTL_SECONDS
+          value: {{ .Values.meraki.cache.ttlSeconds.list | int | quote }}
+        - name: MERAKI_CACHE_MAX_ENTRY_BYTES
+          value: {{ .Values.meraki.cache.maxEntryBytes | int | quote }}
+        - name: MERAKI_CACHE_MEMORY_LIMIT_MB
+          value: {{ .Values.meraki.cache.memoryLimitMb | int | quote }}
+        - name: MERAKI_DPKEY_DIR
+          value: {{ .Values.meraki.dpKeyDir | quote }}
+        {{- if .Values.meraki.dataProtection.unencrypted }}
+        - name: MERAKI_DPKEY_UNENCRYPTED
+          value: "1"
+        {{- end }}
+        {{- if .Values.meraki.logUpstreamErrors }}
+        - name: MERAKI_LOG_UPSTREAM_ERRORS
+          value: "1"
+        {{- end }}
+        - name: LOG_FORMAT
+          value: {{ .Values.logFormat | quote }}
+        - name: MCP_READY_VERBOSE
+          value: {{ .Values.readyVerbose | ternary "1" "0" | quote }}
+        {{- with .Values.trustedProxyCidrs }}
+        - name: TRUSTED_PROXY_CIDRS
+          value: {{ . | quote }}
+        {{- end }}
+        {{- if .Values.cors.allowedOrigins }}
+        - name: MCP_CORS_ALLOWED_ORIGINS
+          value: {{ .Values.cors.allowedOrigins | quote }}
+        {{- end }}
+        {{- range $secretFiles }}
+        {{- if .direct }}
+        - name: {{ .env }}
+        {{- else }}
+        - name: {{ printf "%s_FILE" .env }}
+        {{- end }}
+          value: {{ printf "/app/secrets/%s" .file | quote }}
+        {{- end }}
+        {{- if .Values.metrics.enabled }}
+        - name: MCP_METRICS_ENABLED
+          value: "1"
+        {{- if or .Values.metrics.existingSecret .Values.metrics.token }}
+        - name: MCP_METRICS_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: {{ default (printf "%s-secret" (include "meraki-mcp.fullname" .)) .Values.metrics.existingSecret | quote }}
+              key: {{ ternary .Values.metrics.existingSecretKey "mcp_metrics_token" (ne .Values.metrics.existingSecret "") | quote }}
+        {{- end }}
+        {{- end }}
+        {{- if .Values.dcrAllowedRedirectUris }}
+        - name: MCP_DCR_ALLOWED_REDIRECT_URIS
+          value: {{ .Values.dcrAllowedRedirectUris | quote }}
+        {{- end }}
+        {{- if .Values.dcrAllowOpen }}
+        - name: MCP_ALLOW_OPEN_DCR
+          value: "1"
+        {{- end }}
+        {{- if .Values.dcrAllowAnyRedirect }}
+        - name: MCP_DCR_ALLOW_ANY_REDIRECT
+          value: "1"
+        {{- end }}
+        {{- with .Values.mcp }}
+        {{- if ne (toString .httpStateless) "" }}
+        - name: MCP_HTTP_STATELESS
+          value: {{ .httpStateless | quote }}
+        {{- end }}
+        {{- with .toolTimeoutSeconds }}
+        - name: MCP_TOOL_TIMEOUT_SECONDS
+          value: {{ . | toString | quote }}
+        {{- end }}
+        {{- with .httpIdleTimeoutMinutes }}
+        - name: MCP_HTTP_IDLE_TIMEOUT_MINUTES
+          value: {{ . | toString | quote }}
+        {{- end }}
+        {{- with .accessTokenTtlSeconds }}
+        - name: MCP_ACCESS_TOKEN_TTL_SECONDS
+          value: {{ . | toString | quote }}
+        {{- end }}
+        {{- with .sessionMaxAgeDays }}
+        - name: MCP_SESSION_MAX_AGE_DAYS
+          value: {{ . | toString | quote }}
+        {{- end }}
+        {{- end }}
+        {{- with .Values.meraki.toolsets }}
+        - name: MCP_TOOLSETS
+          value: {{ . | quote }}
+        {{- end }}
+        {{- with .Values.meraki.enabledTools }}
+        - name: MCP_ENABLED_TOOLS
+          value: {{ . | quote }}
+        {{- end }}
+        {{- if ne (toString .Values.meraki.readOnly) "" }}
+        - name: MERAKI_READ_ONLY
+          value: {{ .Values.meraki.readOnly | toString | quote }}
+        {{- end }}
+        {{- if ne (toString .Values.meraki.requireHumanConfirmation) "" }}
+        - name: MERAKI_REQUIRE_HUMAN_CONFIRMATION
+          value: {{ .Values.meraki.requireHumanConfirmation | toString | quote }}
+        {{- end }}
+        {{- with .Values.meraki.api }}
+        {{- with .catalog }}
+        - name: MERAKI_API_CATALOG
+          value: {{ . | quote }}
+        {{- end }}
+        {{- with .maxTier }}
+        - name: MERAKI_API_MAX_TIER
+          value: {{ . | quote }}
+        {{- end }}
+        {{- if ne (toString .allowAdmin) "" }}
+        - name: MERAKI_API_ALLOW_ADMIN
+          value: {{ .allowAdmin | toString | quote }}
+        {{- end }}
+        {{- if ne (toString .allowDelete) "" }}
+        - name: MERAKI_API_ALLOW_DELETE
+          value: {{ .allowDelete | toString | quote }}
+        {{- end }}
+        {{- if ne (toString .allowSensitiveReads) "" }}
+        - name: MERAKI_API_ALLOW_SENSITIVE_READS
+          value: {{ .allowSensitiveReads | toString | quote }}
+        {{- end }}
+        {{- with .allow }}
+        - name: MERAKI_API_ALLOW
+          value: {{ . | quote }}
+        {{- end }}
+        {{- with .deny }}
+        - name: MERAKI_API_DENY
+          value: {{ . | quote }}
+        {{- end }}
+        {{- end }}
+        {{- with .Values.extraEnv }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- with .Values.extraEnvFrom }}
+        envFrom:
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        volumeMounts:
+        - name: token-storage
+          mountPath: /app/data
+        - name: tmp
+          mountPath: /tmp
+        {{- if $secretFiles }}
+        - name: secrets
+          mountPath: /app/secrets
+          readOnly: true
+        {{- end }}
+        livenessProbe:
+          {{- toYaml .Values.livenessProbe | nindent 12 }}
+        readinessProbe:
+          {{- toYaml .Values.readinessProbe | nindent 12 }}
+        resources:
+          {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+      - name: token-storage
+        {{- if .Values.persistence.enabled }}
+        persistentVolumeClaim:
+          claimName: {{ include "meraki-mcp.fullname" . }}-pvc
+        {{- else }}
+        emptyDir: {}
+        {{- end }}
+      - name: tmp
+        emptyDir: {}
+      {{- if $secretFiles }}
+      - name: secrets
+        projected:
+          defaultMode: 0440
+          sources:
+          {{- $bySecret := dict }}
+          {{- range $secretFiles }}
+          {{- $_ := set $bySecret .secret (append (get $bySecret .secret | default list) (dict "key" .key "path" .file)) }}
+          {{- end }}
+          {{- range $name, $items := $bySecret }}
+          - secret:
+              name: {{ $name | quote }}
+              items:
+              {{- toYaml $items | nindent 14 }}
+          {{- end }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

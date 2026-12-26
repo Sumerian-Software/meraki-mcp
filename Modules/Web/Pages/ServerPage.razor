@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>@Title · Meraki MCP</title>
+    <link rel="stylesheet" href="@PageAssets.Url(AssetsUrl, "tokens.css")">
+    <link rel="stylesheet" href="@PageAssets.Url(AssetsUrl, "pages.css")">
+</head>
+<body>
+    <div class="frame">
+        <p class="brand"><span aria-hidden="true">&gt;_</span> meraki mcp</p>
+        <main>
+            <h1>@Title</h1>
+            @ChildContent
+        </main>
+    </div>
+</body>
+</html>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string AssetsUrl { get; set; } = "";
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

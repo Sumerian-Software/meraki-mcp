@@ -1,0 +1,63 @@
+{
+  "area_synonyms": {
+    "organizations": ["organization", "organisation", "tenant", "customer", "inventory", "license", "admin"],
+    "networks": ["network", "site", "location", "client", "vlan group", "floor plan", "firmware", "webhook", "event log"],
+    "devices": ["device", "hardware", "serial", "access point", "live tools", "uplink"],
+    "appliance": ["mx", "firewall", "security appliance", "vpn", "sd-wan", "sdwan", "vlan", "nat", "content filtering", "uplink"],
+    "switch": ["ms", "switchport", "port", "stack", "stp", "poe", "acl"],
+    "wireless": ["mr", "wifi", "wi-fi", "ssid", "access point", "radio", "rf"],
+    "camera": ["mv", "video", "camera", "snapshot"],
+    "sensor": ["mt", "sensor", "temperature", "humidity"],
+    "sm": ["systems manager", "mdm", "endpoint management", "mobile device"],
+    "cellularGateway": ["mg", "cellular", "sim", "esim", "lte"],
+    "campusGateway": ["campus gateway", "cluster"],
+    "wirelessController": ["wireless controller", "wlc"],
+    "insight": ["insight", "application health"],
+    "licensing": ["license", "licence", "subscription"],
+    "administered": ["my identity", "api key"]
+  },
+  "sensitive": {
+    "areas": [],
+    "paths": ["/devices/*/cellular/sims*", "/devices/*/liveTools/readFile*", "/networks/*/appliance/vpn/bgp", "/networks/*/camera/wirelessProfiles*", "/networks/*/snmp", "/organizations/*/snmp", "/networks/*/switch/routing/ospf", "/networks/*/wireless/ssids/*/identityPsks*", "/organizations/*/appliance/vpn/thirdPartyVPNPeers", "/organizations/*/sm/vppAccounts*", "/organizations/*/sm/apnsCert"]
+  },
+  "admin": {
+    "areas": ["administered"],
+    "paths": ["/organizations/*/admins*", "/organizations/*/saml*", "/organizations/*/loginSecurity*", "/organizations/*/sm/admins/roles*", "/organizations/*/earlyAccess/*", "/organizations/*/integrations/*", "/organizations/*/sase/*", "/organizations/*/licensing/*claim*", "/organizations/*/licenses/assignSeats", "/organizations/*/licenses/renewSeats"]
+  },
+  "side_effect_keywords": ["reboot", "shutdown", "cycle", "swap", "blink", "rollback", "firmware", "upgrade", "claim", "bind", "snapshot", "provision"],
+  "reference_paths": ["/organizations", "/networks/*/appliance/contentFiltering/categories", "/networks/*/appliance/firewall/l7FirewallRules/applicationCategories", "/networks/*/trafficShaping/applicationCategories", "/networks/*/trafficShaping/dscpTaggingOptions"],
+  "tier_overrides": [
+    { "pattern": "POST *sm/devices/wipe", "tier": "destructive" },
+    { "pattern": "POST *sm/*/unenroll", "tier": "destructive" },
+    { "pattern": "POST *sm/bypassActivationLockAttempts", "tier": "destructive" },
+    { "pattern": "POST /networks/*/devices/remove", "tier": "destructive" },
+    { "pattern": "POST /organizations/*/inventory/release", "tier": "destructive" },
+    { "pattern": "POST /networks/*/split", "tier": "destructive" },
+    { "pattern": "POST /organizations/*/networks/combine", "tier": "destructive" },
+    { "pattern": "POST /organizations/*/networks/moves", "tier": "destructive" },
+    { "pattern": "POST /organizations/*/devices/controller/migrations", "tier": "destructive" },
+    { "pattern": "POST /organizations/*/licenses/move*", "tier": "destructive" },
+    { "pattern": "POST /organizations/*/licensing/coterm/licenses/move", "tier": "destructive" },
+    { "pattern": "POST /networks/*/switch/stacks/*/remove", "tier": "destructive" },
+    { "pattern": "POST *bulkDelete", "tier": "destructive" },
+    { "pattern": "POST *spaces/integration/remove", "tier": "destructive" },
+    { "pattern": "POST *policies/*remove*", "tier": "destructive" },
+    { "pattern": "POST /organizations/*/inventory/devices/swaps/bulk", "tier": "destructive" },
+    { "pattern": "POST *liveTools/*", "tier": "side-effect" },
+    { "pattern": "PUT *liveTools/*", "tier": "side-effect" },
+    { "pattern": "POST *sensor/commands", "tier": "side-effect" },
+    { "pattern": "POST *sm/devices/lock", "tier": "side-effect" },
+    { "pattern": "POST *sm/devices/checkin", "tier": "side-effect" },
+    { "pattern": "POST *sm/devices/move", "tier": "side-effect" },
+    { "pattern": "POST *packetCapture/*", "tier": "side-effect" },
+    { "pattern": "PUT *firmwareUpgrades*", "tier": "side-effect" },
+    { "pattern": "POST /organizations", "tier": "admin" },
+    { "pattern": "POST /organizations/*/clone", "tier": "admin" },
+    { "pattern": "DELETE /organizations/{organizationId}", "tier": "admin" }
+  ],
+  "blocked": [
+    { "pattern": "* /organizations/{organizationId}/actionBatches*", "reason": "a batch can wrap any write, which would hide what it does from this server's policy" },
+    { "pattern": "POST /administered/identities/me/api/keys*", "reason": "creates or revokes a person's Dashboard API keys" }
+  ],
+  "common_fields": ["name", "serial", "networkId", "networkIds", "organizationId", "productTypes", "mac", "model", "tags", "enabled", "number", "vlan", "vlanId", "subnet", "applianceIp", "t0", "t1", "timespan", "notes", "address"]
+}

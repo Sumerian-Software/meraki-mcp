@@ -18,8 +18,8 @@ namespace MerakiMcp.Modules.Mcp;
 internal sealed partial class MerakiMcpTools {
     private const string ConfirmHint = "Nothing ran. Show this to the user; if they approve, call again with the same arguments, " +
                                        "confirm=true and this confirmation_token. It works once, for this exact action, within 5 minutes.";
-    private const string PreviewNote = "Without confirm=true and the confirmation_token from its preview it only previews.";
-    private const string ConfirmParameter = "true to do it; anything else previews";
+    private const string PreviewNote = "The client asks the user to approve, then it runs; a client that can't ask gets a preview and a confirmation_token instead.";
+    private const string ConfirmParameter = "Only after a preview: true, with its confirmation_token, to do it";
     private const string TokenParameter = "With confirm=true: the confirmation_token from this action's preview";
     private const int MaxPortsPerCall = 48;
 

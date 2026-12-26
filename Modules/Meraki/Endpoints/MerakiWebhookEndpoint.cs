@@ -36,8 +36,7 @@ internal static class MerakiWebhookEndpoint {
         HttpContext http, MerakiReadCache cache, MerakiSettings config, ILoggerFactory loggerFactory,
         IMcpResourceNotifier resourceNotifier) {
         var logger = loggerFactory.CreateLogger(typeof(MerakiWebhookEndpoint));
-        if (http.Request.ContentLength > MaxBodyBytes
-            || await ReadBodyAsync(http.Request, http.RequestAborted).ConfigureAwait(false) is not { } body) {
+        if (await ReadBodyAsync(http.Request, http.RequestAborted).ConfigureAwait(false) is not { } body) {
             return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
         }
         var received = MerakiWebhookEvent.Parse(body);

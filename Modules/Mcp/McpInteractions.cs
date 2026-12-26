@@ -18,6 +18,7 @@ internal enum ElicitationOutcome {
 /// </summary>
 internal static class McpInteractions {
     private const string ConfirmKey = "confirm";
+    private const string SessionlessProtocol = "2026-07-28";
 
     internal static void ReportProgress(
         IProgress<ProgressNotificationValue>? progress, float current, float total, string message) {
@@ -40,7 +41,8 @@ internal static class McpInteractions {
         if (!CanAsk(server)) {
             return ElicitationOutcome.Unsupported;
         }
-        if (server!.IsMrtrSupported) {
+        // IsMrtrSupported is also true for older clients, where a failed prompt would surface as a protocol error.
+        if (string.CompareOrdinal(server!.NegotiatedProtocolVersion, SessionlessProtocol) >= 0) {
             return Answer(context) ?? throw new InputRequiredException(
                 new Dictionary<string, InputRequest>(StringComparer.Ordinal) { [ConfirmKey] = InputRequest.ForElicitation(Prompt(message)) },
                 issueToken());

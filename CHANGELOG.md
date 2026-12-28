@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- When Meraki answers 403 because it ended the sign-in, tools ask the user to sign in again instead of blaming their role
+
 ## [0.1.0-alpha.2] - 2026-12-28
 
 ### Fixed

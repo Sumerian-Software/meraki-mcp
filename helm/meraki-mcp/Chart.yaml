@@ -2,8 +2,8 @@ apiVersion: v2
 name: meraki-mcp
 description: A Helm chart for the Meraki MCP server, with users signing in to Meraki as themselves
 type: application
-version: 0.1.0-alpha.1
-appVersion: "0.1.0-alpha.1"
+version: 0.1.0-alpha.2
+appVersion: "0.1.0-alpha.2"
 keywords:
   - meraki
   - mcp

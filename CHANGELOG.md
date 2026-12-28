@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.1.0-alpha.2] - 2026-12-28
+
 ### Fixed
 
 - Sign-ins saved by another server process sharing the token file are picked up without a restart

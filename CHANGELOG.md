@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [0.1.0-alpha.1] - 2026-12-24
+## [0.1.0-alpha.1] - 2026-12-28
 
 First version.
 
@@ -11,3 +11,5 @@ First version.
 - Raw access to Dashboard API v1.77.0 under a write policy. Every change needs confirmation by default.
 - Desktop stdio, Docker and Kubernetes (Helm) deployment, with file or Redis token storage.
 - A read cache that Meraki webhooks evict.
+- Approval prompts work with clients on the 2026-07-28 MCP protocol as well as older ones, and accepting the prompt is enough: there is no checkbox to tick.
+- Saved sign-ins stay readable when the server starts in a different folder. Anyone who ran a build from before this has to sign in once more.

@@ -11,13 +11,15 @@ Please read our [Code of Conduct](CODE_OF_CONDUCT.md) before participating.
 - The [.NET 11 SDK](https://dotnet.microsoft.com/download), or Docker (every command below has a Docker form)
 - For running against Meraki: a Meraki account with its own password (see [docs/SETUP.md](docs/SETUP.md)). Use a test network for anything that writes
 
-### Build
+### Build and test
 
 ```bash
 git clone https://github.com/Sumerian-Software/meraki-mcp.git
 cd meraki-mcp
 dotnet restore MerakiMcp.csproj --locked-mode
+dotnet restore tests/MerakiMcp.Tests/MerakiMcp.Tests.csproj
 dotnet build MerakiMcp.csproj -c Release --no-restore
+dotnet test tests/MerakiMcp.Tests/MerakiMcp.Tests.csproj -c Release
 ```
 
 Without a local .NET 11 SDK, run the same steps in the SDK image (the Dockerfile pins the same version):
@@ -25,10 +27,12 @@ Without a local .NET 11 SDK, run the same steps in the SDK image (the Dockerfile
 ```bash
 docker run --rm -v "$PWD":/src -w /src mcr.microsoft.com/dotnet/sdk:11.0.100 sh -c '
   dotnet restore MerakiMcp.csproj --locked-mode &&
-  dotnet build MerakiMcp.csproj -c Release --no-restore'
+  dotnet restore tests/MerakiMcp.Tests/MerakiMcp.Tests.csproj &&
+  dotnet build MerakiMcp.csproj -c Release --no-restore &&
+  dotnet test tests/MerakiMcp.Tests/MerakiMcp.Tests.csproj -c Release'
 ```
 
-Add `-v ~/.nuget/packages:/root/.nuget/packages` to reuse your package cache between runs. The main project restores in locked mode from `packages.lock.json`.
+Add `-v ~/.nuget/packages:/root/.nuget/packages` to reuse your package cache between runs. The main project restores in locked mode from `packages.lock.json`; the test project has no lock file on purpose.
 
 To build the container image: `docker build -t meraki-mcp:local-dev .`
 
@@ -69,12 +73,24 @@ Set `MERAKI_LOG_UPSTREAM_ERRORS=1` (user secret or shell) to see Meraki's reason
 | `Modules/Web/` | The browser pages (Razor components), their stylesheets and fonts. They follow the shared design system: tokens in `tokens.css`, no HTML in C# strings, no raw Meraki text |
 | `Modules/Common/` | Shared config, security helpers (`SecretEnv`, startup guards, CORS), middleware, metrics, request-path logging (`HotPathLog`) |
 | `Modules/Hosting/` | HTTP and stdio host setup |
+| `tests/MerakiMcp.Tests/` | xUnit tests; `TestDoubles/` has a fake Meraki dashboard, HTTP stubs and a manual clock |
 | `schema/` | The bundled Meraki OpenAPI spec (`tools/spec/` updates it) |
 | `helm/meraki-mcp/` | Kubernetes chart |
 | `docs/` | Setup guide, usage guide, MCP surface reference |
 | `scripts/` | `local-mcp.sh` |
 
 Typed tools get a `MerakiClient` for the caller through `WithClient` and call Meraki directly. A new tool must be added to a toolset in `McpToolsets.cs`, or the server refuses to start, and needs MCP annotations (`ReadOnly`, `Destructive`, `Idempotent`, `OpenWorld`) on its `[McpServerTool]` attribute. Tools that change Meraki are registered as writes so `MERAKI_READ_ONLY` refuses them; tools that act on devices belong in the opt-in `actions` toolset, build a `WritePlan` and go through `RunActionAsync`, which previews first..
+
+### Redis tests
+
+Tests for the Redis token store, OAuth flow store and cache skip unless `MERAKI_TEST_REDIS` points at a Redis they may flush (database 15). CI runs them against a Redis service container:
+
+```bash
+docker run -d --rm -p 6379:6379 redis:7-alpine
+MERAKI_TEST_REDIS=localhost:6379,allowAdmin=true,defaultDatabase=15 dotnet test tests/MerakiMcp.Tests/MerakiMcp.Tests.csproj -c Release
+```
+
+Tests that change environment variables or other process-wide state belong to the `ProcessState` collection, which doesn't run in parallel.
 
 ## Making changes
 
@@ -84,9 +100,10 @@ Typed tools get a `MerakiClient` for the caller through `WithClient` and call Me
 4. **Keep comments minimal.** Write one only when the code can't say it: a non-obvious reason, a constraint or workaround that would otherwise be "fixed" back into a bug, or a link to the external documentation a value comes from. Don't restate the code or describe the change; that belongs in the commit message. Keep XML doc comments short where the surrounding code has them.
 5. **Zero warnings.** The build runs with `AnalysisMode=All` and `TreatWarningsAsErrors`. Fix warnings rather than suppressing them; if a rule truly doesn't fit, scope the suppression as narrowly as possible and give the reason.
 6. **Keep CodeQL clean.** CodeQL runs the `security-and-quality` queries on every PR. Patterns it flags here: `foreach` loops that only filter or map (use LINQ), catch-all `catch (Exception)` outside true boundaries (catch specific exceptions, or filter with `when`), empty catch blocks, overly complex boolean expressions, float equality, `Path.Combine` (use `Path.Join`), and undisposed locals.
-7. **Update the docs.** docs/MCP-SURFACE.md for new tools and docs/SETUP.md for deployment changes (every setting the code reads belongs in the configuration reference in docs/SETUP.md); and a line under `## [Unreleased]` in `CHANGELOG.md` for anything a user or operator would notice.
-8. **Keep tenant details out.** The repository is public: no company names, network or client names, serials, organization or network ids from a real organization in code, tests, docs, commit messages or PR text. Use placeholders such as `Q2XX-XXXX-XXXX` and `https://mcp.example.com`.
-9. **Run the build** (above) before opening a PR.
+7. **Add tests** for security-sensitive or non-trivial logic (sign-in, tokens, the write policy, anything a tool returns).
+8. **Update the docs.** docs/MCP-SURFACE.md for new tools and docs/SETUP.md for deployment changes (every setting the code reads belongs in the configuration reference in docs/SETUP.md); and a line under `## [Unreleased]` in `CHANGELOG.md` for anything a user or operator would notice.
+9. **Keep tenant details out.** The repository is public: no company names, network or client names, serials, organization or network ids from a real organization in code, tests, docs, commit messages or PR text. Use placeholders such as `Q2XX-XXXX-XXXX` and `https://mcp.example.com`.
+10. **Run the build and tests** (above) before opening a PR.
 
 ## Pull requests
 
@@ -95,7 +112,7 @@ Typed tools get a `MerakiClient` for the caller through `WithClient` and call Me
 - Do not commit secrets (tokens, client secrets). Keep local settings in `dotnet user-secrets`.
 - Pull requests are merged by rebase, without merge commits, so each commit lands on `dev` as written: keep commits self-contained with clear messages.
 
-CI runs the build, a vulnerable NuGet package scan, a container smoke test and image scan, and CodeQL.
+CI runs the build, tests (with Redis), a vulnerable NuGet package scan, a container smoke test and image scan, and CodeQL.
 
 ## Security
 

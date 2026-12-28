@@ -25,6 +25,21 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "Serilog.AspNetCore"
         update-types: ["version-update:semver-major"]
+  - package-ecosystem: nuget
+    directory: "/tests/MerakiMcp.Tests"
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    # The project reference exposes the server's packages here too; those update through the root entry.
+    allow:
+      - dependency-name: "coverlet.collector"
+      - dependency-name: "Microsoft.AspNetCore.TestHost"
+      - dependency-name: "Microsoft.NET.Test.Sdk"
+      - dependency-name: "xunit*"
+    groups:
+      test:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

@@ -8,11 +8,12 @@
 
 ## Test plan
 
-- [ ] `dotnet build MerakiMcp.csproj --configuration Release`
+- [ ] `dotnet test tests/MerakiMcp.Tests/MerakiMcp.Tests.csproj --configuration Release`
 - [ ] Manual steps (if applicable):
 
 ## Checklist
 
 - [ ] No secrets or tokens committed
 - [ ] README / CHANGELOG updated if user-facing behavior changed
+- [ ] Security-sensitive logic has tests where practical
 - [ ] New settings documented in the configuration reference (docs/SETUP.md)

@@ -129,6 +129,40 @@ public sealed class MerakiClientTests {
     }
 
     [Theory]
+    [InlineData("/organizations", "/organizations", false)]
+    [InlineData("/organizations", "/organizations/1/devices", false)]
+    [InlineData("/organizations", "/organizations/1/devices", true)]
+    [InlineData("/organizations", Device, false)]
+    [InlineData("/organizations/1/devices", "/organizations/1/devices", false)]
+    public async Task A_refused_call_ends_the_session_only_when_the_sign_in_is_over(string refused, string endpoint, bool redirected) {
+        _meraki.Front = r => r.ApiPath != refused ? null
+            : redirected ? FakeDashboard.Redirect("/login/dashboard_login")
+            : new HttpResponseMessage(HttpStatusCode.Forbidden);
+        var (fixture, client) = await MerakiTestHelpers.SignedInAsync(_meraki);
+        await using var _ = fixture;
+
+        var valid = await Assert.ThrowsAsync<MerakiApiException>(() => client.GetAsync(endpoint));
+        Assert.Equal(redirected ? HttpStatusCode.Found : HttpStatusCode.Forbidden, valid.StatusCode);
+        Assert.Equal(!redirected, valid.Message.Contains(MerakiResponseSanitizer.ForbiddenReason, StringComparison.Ordinal));
+        Assert.NotNull(await fixture.TokenStore.GetSessionAsync(SessionId(fixture)));
+
+        _meraki.EndAll();
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => client.GetAsync(endpoint));
+        Assert.Null(await fixture.TokenStore.GetSessionAsync(SessionId(fixture)));
+    }
+
+    [Fact]
+    public async Task A_refused_write_is_not_repeated() {
+        _meraki.Api = r => r.Method == "POST" ? new HttpResponseMessage(HttpStatusCode.Forbidden) : null;
+        var (fixture, client) = await MerakiTestHelpers.SignedInAsync(_meraki);
+        await using var _ = fixture;
+
+        await Assert.ThrowsAsync<MerakiApiException>(() => client.WriteAsync(HttpMethod.Post, Device + "/reboot", null));
+
+        Assert.Single(_meraki.Writes);
+    }
+
+    [Theory]
     [InlineData("https://n2.example.com/api/v1/organizations/1/devices", true)]
     [InlineData("https://attacker.example/collect", false)]
     [InlineData("http://n2.example.com/api/v1/organizations/1/devices", false)]

@@ -37,6 +37,9 @@ internal sealed class FakeDashboard : HttpMessageHandler {
     /// <summary>Answers API calls of an open organization; null falls back to an empty list or the device.</summary>
     internal Func<DashboardRequest, HttpResponseMessage?>? Api { get; set; }
 
+    /// <summary>Answers API calls before the session is checked; null handles them as usual.</summary>
+    internal Func<DashboardRequest, HttpResponseMessage?>? Front { get; set; }
+
     internal string AuthMethod { get; set; } = "password";
 
     /// <summary>The step Meraki asks for after the right password, such as <c>two_factor</c>.</summary>
@@ -159,6 +162,9 @@ internal sealed class FakeDashboard : HttpMessageHandler {
     }
 
     private HttpResponseMessage CallApi(DashboardRequest request) {
+        if (Front?.Invoke(request) is { } answer) {
+            return answer;
+        }
         if (!SignedIn(request)) {
             return Json("""{"errors":["Invalid API key"]}""", HttpStatusCode.Unauthorized);
         }

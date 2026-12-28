@@ -187,6 +187,9 @@ internal sealed class MerakiClient {
             if (!response.IsSuccessStatusCode) {
                 MerakiResponseSanitizer.LogFailure(
                     _logger, operation, response.StatusCode, bytes.Length, sw.ElapsedMilliseconds, () => Encoding.UTF8.GetString(bytes));
+                if (response.StatusCode == HttpStatusCode.Forbidden && !await IsSignedInAsync(login, cancellationToken).ConfigureAwait(false)) {
+                    throw await EndAsync().ConfigureAwait(false);
+                }
                 throw MerakiResponseSanitizer.ApiException(operation, response.StatusCode, Encoding.UTF8.GetString(bytes));
             }
             _logger?.MerakiResponse(method.Method, path, (int)response.StatusCode, requestBytes, bytes.Length, sw.ElapsedMilliseconds);
@@ -216,11 +219,13 @@ internal sealed class MerakiClient {
     }
 
     private async Task<Dictionary<string, Uri>> AddressesAsync(MerakiSession login, CancellationToken cancellationToken) {
+        var url = new Uri(BuildUrl(login.Origin, "/organizations", null));
         var (response, bytes, _) = await ExchangeAsync(
-            HttpMethod.Get, new Uri(BuildUrl(login.Origin, "/organizations", null)), null, new MerakiCookieJar(login.Cookies), cancellationToken).ConfigureAwait(false);
+            HttpMethod.Get, url, null, new MerakiCookieJar(login.Cookies), cancellationToken).ConfigureAwait(false);
         using var _ = response;
         if (!response.IsSuccessStatusCode) {
-            throw response.StatusCode == HttpStatusCode.Unauthorized && !await IsSignedInAsync(login, cancellationToken).ConfigureAwait(false)
+            var refused = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden || IsLoginRedirect(url, response);
+            throw refused && !await IsSignedInAsync(login, cancellationToken).ConfigureAwait(false)
                 ? await EndAsync().ConfigureAwait(false)
                 : MerakiResponseSanitizer.ApiException("GET /organizations", response.StatusCode, Encoding.UTF8.GetString(bytes));
         }

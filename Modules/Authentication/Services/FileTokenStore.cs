@@ -54,7 +54,7 @@ internal sealed class FileTokenStore : ITokenStore {
             var name = Path.GetFileName(_tokenFilePath);
             if (!string.IsNullOrEmpty(dir) && !string.IsNullOrEmpty(name)) {
                 _watcher = new FileSystemWatcher(dir, name) {
-                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime,
                     EnableRaisingEvents = true
                 };
                 _watcher.Changed += OnTokenFileChanged;

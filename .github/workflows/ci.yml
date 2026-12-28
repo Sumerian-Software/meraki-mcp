@@ -17,6 +17,16 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,10 +40,26 @@ jobs:
           dotnet-version: '11.0.x'
 
       - name: Restore
-        run: dotnet restore MerakiMcp.csproj --locked-mode
+        run: |
+          dotnet restore MerakiMcp.csproj --locked-mode
+          dotnet restore tests/MerakiMcp.Tests/MerakiMcp.Tests.csproj
 
       - name: Build
-        run: dotnet build MerakiMcp.csproj --no-restore --configuration Release
+        run: |
+          dotnet build MerakiMcp.csproj --no-restore --configuration Release
+          dotnet build tests/MerakiMcp.Tests/MerakiMcp.Tests.csproj --no-restore --configuration Release
+
+      - name: Test
+        env:
+          MERAKI_TEST_REDIS: localhost:6379,allowAdmin=true,defaultDatabase=15
+        run: >-
+          dotnet test tests/MerakiMcp.Tests/MerakiMcp.Tests.csproj --configuration Release --no-build --verbosity normal
+          --settings tests/MerakiMcp.Tests/coverage.runsettings --collect "XPlat Code Coverage"
+          --results-directory "$RUNNER_TEMP/coverage"
+
+      - name: Coverage summary
+        if: always()
+        run: python3 .github/scripts/coverage-summary.py "$RUNNER_TEMP/coverage/**/coverage.cobertura.xml" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Vulnerable package scan
         run: |

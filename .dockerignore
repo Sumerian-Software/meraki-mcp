@@ -43,6 +43,9 @@ node_modules/
 *.user
 *.suo
 
+# Test files
+tests/
+
 # CI/CD
 .github/
 .gitlab-ci.yml

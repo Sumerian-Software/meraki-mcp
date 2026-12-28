@@ -16,6 +16,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="tests/**" />
+    <Content Remove="tests/**" />
+    <None Remove="tests/**" />
+    <EmbeddedResource Remove="tests/**" />
     <Content Remove="Modules\Meraki\Catalog\api-overlay.json" />
     <EmbeddedResource Include="Modules\Meraki\Catalog\api-overlay.json" LogicalName="MerakiMcp.Modules.Meraki.Catalog.api-overlay.json" />
     <Content Remove="schema\meraki-openapi.json" />

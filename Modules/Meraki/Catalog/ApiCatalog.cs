@@ -32,7 +32,7 @@ internal sealed class ApiCatalog {
 
     private const double PathWeight = 3;
     private const double AreaWeight = 4;
-    private const double AliasWeight = 3;
+    private const double AliasWeight = 2.5;
     private const double MethodWeight = 1.5;
     private const double SummaryWeight = 1.5;
     private const double ParameterWeight = 0.75;
